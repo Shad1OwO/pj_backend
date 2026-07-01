@@ -1,5 +1,5 @@
 /**
- * Authentication routes: register / login / logout / me.
+ * Authentication routes: register / login / logout / me / patch me.
  *
  * Passwords are hashed with `Bun.password` (argon2id by default).
  * Sessions are JWT cookies, not server-side session storage.
@@ -15,8 +15,12 @@ import {
 } from "../lib/auth";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_DISPLAY_NAME = 40;
 
-function assertValidCredentials(email: unknown, password: unknown): { email: string; password: string } {
+function assertValidCredentials(
+  email: unknown,
+  password: unknown,
+): { email: string; password: string } {
   if (typeof email !== "string" || !EMAIL_RE.test(email)) {
     throw new BadInput("A valid email is required.");
   }
@@ -24,6 +28,12 @@ function assertValidCredentials(email: unknown, password: unknown): { email: str
     throw new BadInput("Password must be at least 8 characters.");
   }
   return { email: email.toLowerCase().trim(), password };
+}
+
+/** Normalize an optional display name (trim + length cap). */
+function takeDisplayName(v: unknown): string {
+  if (typeof v !== "string") return "";
+  return v.trim().slice(0, MAX_DISPLAY_NAME);
 }
 
 /** 400 error with a `.status` field the global onError handler maps to HTTP 400. */
@@ -42,6 +52,7 @@ export const authRoutes = new Elysia({ prefix: "/api/auth" })
       (body as { email?: unknown }).email,
       (body as { password?: unknown }).password,
     );
+    const displayName = takeDisplayName((body as { displayName?: unknown }).displayName);
     if (queries.findUserByEmail(email)) {
       throw new BadInput("An account with that email already exists.");
     }
@@ -50,11 +61,12 @@ export const authRoutes = new Elysia({ prefix: "/api/auth" })
       id: newUserId(),
       email,
       passwordHash,
+      displayName,
       createdAt: Date.now(),
     });
     await setAuthCookie(set, user.id, user.email);
     set.status = 201;
-    return { user: { id: user.id, email: user.email } };
+    return { user: { id: user.id, email: user.email, displayName: user.display_name } };
   })
   .post("/login", async ({ body, set }) => {
     const { email, password } = assertValidCredentials(
@@ -72,19 +84,51 @@ export const authRoutes = new Elysia({ prefix: "/api/auth" })
       return { error: "Invalid email or password." };
     }
     await setAuthCookie(set, user.id, user.email);
-    return { user: { id: user.id, email: user.email } };
+    return { user: { id: user.id, email: user.email, displayName: user.display_name } };
   })
   .post("/logout", async ({ set }) => {
     await clearAuthCookie(set);
     return { ok: true };
   })
   .get("/me", async ({ request, set }) => {
-    const user = await resolveUser(request.headers.get("cookie"));
+    const session = await resolveUser(request.headers.get("cookie"));
+    if (!session) {
+      set.status = 401;
+      return { user: null };
+    }
+    const user = queries.findUserById(session.id);
     if (!user) {
       set.status = 401;
       return { user: null };
     }
-    return { user };
+    return {
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+      },
+    };
+  })
+  // Update the current user's display name (auth required)
+  .patch("/me", async ({ body, request, set }) => {
+    const session = await resolveUser(request.headers.get("cookie"));
+    if (!session) {
+      set.status = 401;
+      return { error: "Unauthorized" };
+    }
+    const displayName = takeDisplayName((body as { displayName?: unknown }).displayName);
+    const updated = queries.updateUserDisplayName(session.id, displayName);
+    if (!updated) {
+      set.status = 404;
+      return { error: "Not found" };
+    }
+    return {
+      user: {
+        id: updated.id,
+        email: updated.email,
+        displayName: updated.display_name,
+      },
+    };
   });
 
 // Ensure the cookie name is exported for any consumer that needs to clear it.

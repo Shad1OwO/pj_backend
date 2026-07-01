@@ -16,6 +16,7 @@ export interface UserRecord {
   id: string;
   email: string;
   password_hash: string;
+  display_name: string; // user-chosen public name; '' means none set
   created_at: number;
 }
 
@@ -31,6 +32,9 @@ export interface MediaRecord {
   is_video: number; // stored as 0/1 (SQLite has no native bool)
   title: string;
   description: string;
+  show_size: number; // 0/1
+  show_timestamp: number; // 0/1
+  show_uploader: number; // 0/1
   scrape_version: number;
   created_at: number;
   updated_at: number;
@@ -54,6 +58,7 @@ db.exec(`
     id            TEXT PRIMARY KEY,
     email         TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    display_name  TEXT NOT NULL DEFAULT '',
     created_at    INTEGER NOT NULL
   );
 
@@ -69,6 +74,9 @@ db.exec(`
     is_video         INTEGER NOT NULL DEFAULT 0,
     title            TEXT NOT NULL,
     description      TEXT NOT NULL DEFAULT '',
+    show_size        INTEGER NOT NULL DEFAULT 0,
+    show_timestamp   INTEGER NOT NULL DEFAULT 0,
+    show_uploader    INTEGER NOT NULL DEFAULT 0,
     scrape_version   INTEGER NOT NULL DEFAULT 1,
     created_at       INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL
@@ -77,15 +85,46 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id);
 `);
 
+// --- Idempotent migrations for pre-existing databases ----------------------
+// SQLite has no ADD COLUMN IF NOT EXISTS; guard each with a column check so the
+// server boots cleanly whether the DB is fresh or from an earlier schema.
+// NOTE: PRAGMA statements don't support bound parameters, so the (hardcoded,
+// trusted) table name is interpolated directly.
+function columnExists(table: "users" | "media", column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{
+    name: string;
+  }>;
+  return rows.some((r) => r.name === column);
+}
+
+if (!columnExists("users", "display_name")) {
+  db.exec(`ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';`);
+}
+for (const [table, column] of [
+  ["media", "show_size"],
+  ["media", "show_timestamp"],
+  ["media", "show_uploader"],
+] as const) {
+  if (!columnExists(table, column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0;`);
+  }
+}
+
 // --- Prepared statements ---------------------------------------------------
 
 const stmts = {
   insertUser: db.prepare<
     UserRecord,
-    { $id: string; $email: string; $password_hash: string; $created_at: number }
+    {
+      $id: string;
+      $email: string;
+      $password_hash: string;
+      $display_name: string;
+      $created_at: number;
+    }
   >(
-    `INSERT INTO users (id, email, password_hash, created_at)
-     VALUES ($id, $email, $password_hash, $created_at)
+    `INSERT INTO users (id, email, password_hash, display_name, created_at)
+     VALUES ($id, $email, $password_hash, $display_name, $created_at)
      RETURNING *`,
   ),
   getUserByEmail: db.prepare<UserRecord, { $email: string }>(
@@ -93,6 +132,12 @@ const stmts = {
   ),
   getUserById: db.prepare<UserRecord, { $id: string }>(
     `SELECT * FROM users WHERE id = $id LIMIT 1`,
+  ),
+  updateUserDisplayName: db.prepare<
+    UserRecord,
+    { $display_name: string; $id: string }
+  >(
+    `UPDATE users SET display_name = $display_name WHERE id = $id RETURNING *`,
   ),
 
   insertMedia: db.prepare<
@@ -109,17 +154,22 @@ const stmts = {
       $is_video: number;
       $title: string;
       $description: string;
+      $show_size: number;
+      $show_timestamp: number;
+      $show_uploader: number;
       $created_at: number;
       $updated_at: number;
     }
   >(
     `INSERT INTO media
        (id, user_id, stored_filename, original_filename, mime_type, size,
-        width, height, is_video, title, description, scrape_version,
+        width, height, is_video, title, description,
+        show_size, show_timestamp, show_uploader, scrape_version,
         created_at, updated_at)
      VALUES
        ($id, $user_id, $stored_filename, $original_filename, $mime_type, $size,
-        $width, $height, $is_video, $title, $description, 1,
+        $width, $height, $is_video, $title, $description,
+        $show_size, $show_timestamp, $show_uploader, 1,
         $created_at, $updated_at)
      RETURNING *`,
   ),
@@ -131,11 +181,22 @@ const stmts = {
   ),
   updateMediaMeta: db.prepare<
     MediaRecord,
-    { $title: string; $description: string; $updated_at: number; $id: string }
+    {
+      $title: string;
+      $description: string;
+      $show_size: number;
+      $show_timestamp: number;
+      $show_uploader: number;
+      $updated_at: number;
+      $id: string;
+    }
   >(
     `UPDATE media
        SET title = $title,
            description = $description,
+           show_size = $show_size,
+           show_timestamp = $show_timestamp,
+           show_uploader = $show_uploader,
            scrape_version = scrape_version + 1,
            updated_at = $updated_at
      WHERE id = $id
@@ -153,12 +214,14 @@ export const queries = {
     id: string;
     email: string;
     passwordHash: string;
+    displayName: string;
     createdAt: number;
   }): UserRecord {
     return stmts.insertUser.get({
       $id: args.id,
       $email: args.email,
       $password_hash: args.passwordHash,
+      $display_name: args.displayName,
       $created_at: args.createdAt,
     })!;
   },
@@ -169,6 +232,13 @@ export const queries = {
 
   findUserById(id: string): UserRecord | null {
     return stmts.getUserById.get({ $id: id }) ?? null;
+  },
+
+  updateUserDisplayName(id: string, displayName: string): UserRecord | null {
+    return stmts.updateUserDisplayName.get({
+      $id: id,
+      $display_name: displayName,
+    }) ?? null;
   },
 
   createMedia(args: {
@@ -183,6 +253,9 @@ export const queries = {
     isVideo: boolean;
     title: string;
     description: string;
+    showSize: boolean;
+    showTimestamp: boolean;
+    showUploader: boolean;
     createdAt: number;
   }): MediaRecord {
     return stmts.insertMedia.get({
@@ -197,6 +270,9 @@ export const queries = {
       $is_video: args.isVideo ? 1 : 0,
       $title: args.title,
       $description: args.description,
+      $show_size: args.showSize ? 1 : 0,
+      $show_timestamp: args.showTimestamp ? 1 : 0,
+      $show_uploader: args.showUploader ? 1 : 0,
       $created_at: args.createdAt,
       $updated_at: args.createdAt,
     })!;
@@ -210,16 +286,24 @@ export const queries = {
     return stmts.listMediaByUser.all({ $user_id: userId });
   },
 
-  /** Updates title/description and bumps scrape_version atomically. */
+  /** Updates title/description/toggles and bumps scrape_version atomically. */
   updateMediaMeta(
     id: string,
-    title: string,
-    description: string,
+    fields: {
+      title: string;
+      description: string;
+      showSize: boolean;
+      showTimestamp: boolean;
+      showUploader: boolean;
+    },
   ): MediaRecord | null {
     return stmts.updateMediaMeta.get({
       $id: id,
-      $title: title,
-      $description: description,
+      $title: fields.title,
+      $description: fields.description,
+      $show_size: fields.showSize ? 1 : 0,
+      $show_timestamp: fields.showTimestamp ? 1 : 0,
+      $show_uploader: fields.showUploader ? 1 : 0,
       $updated_at: Date.now(),
     }) ?? null;
   },

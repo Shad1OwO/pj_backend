@@ -4,7 +4,7 @@
  * the same logic serves the public meta endpoint and the owner list.
  */
 import { env } from "../env";
-import type { MediaRecord } from "../db";
+import type { MediaRecord, UserRecord } from "../db";
 
 export interface MediaPublicDTO {
   id: string;
@@ -16,6 +16,15 @@ export interface MediaPublicDTO {
   width: number | null;
   height: number | null;
   size: number;
+  showSize: boolean;
+  showTimestamp: boolean;
+  showUploader: boolean;
+  /**
+   * Public uploader label, included ONLY when the media's show_uploader flag
+   * is on. Resolves to display_name, falling back to a masked email.
+   * Null/undefined when show_uploader is off (no leak).
+   */
+  uploaderName: string | null;
   /** Absolute URL to the raw file — used as og:image / og:video src. */
   fileUrl: string;
   /** Bumped on every edit so the share URL forces Discord to re-scrape. */
@@ -30,7 +39,24 @@ export interface MediaOwnerDTO extends MediaPublicDTO {
   storedFilename: string;
 }
 
-export function toPublicDTO(m: MediaRecord): MediaPublicDTO {
+/** Mask an email like alice@example.com -> ali***@example.com. */
+export function maskEmail(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return email;
+  const head = local.slice(0, Math.min(3, Math.ceil(local.length / 2)));
+  return `${head}***@${domain}`;
+}
+
+/** Resolve the public uploader label for a media's uploader user. */
+function uploaderLabel(user: UserRecord | null): string | null {
+  if (!user) return null;
+  return user.display_name.trim() || maskEmail(user.email);
+}
+
+export function toPublicDTO(
+  m: MediaRecord,
+  uploader?: UserRecord | null,
+): MediaPublicDTO {
   return {
     id: m.id,
     title: m.title,
@@ -41,6 +67,11 @@ export function toPublicDTO(m: MediaRecord): MediaPublicDTO {
     width: m.width,
     height: m.height,
     size: m.size,
+    showSize: m.show_size === 1,
+    showTimestamp: m.show_timestamp === 1,
+    showUploader: m.show_uploader === 1,
+    // Only expose the uploader label when the flag is on.
+    uploaderName: m.show_uploader === 1 ? uploaderLabel(uploader ?? null) : null,
     fileUrl: fileUrlFor(m.stored_filename),
     scrapeVersion: m.scrape_version,
     createdAt: m.created_at,
@@ -48,9 +79,12 @@ export function toPublicDTO(m: MediaRecord): MediaPublicDTO {
   };
 }
 
-export function toOwnerDTO(m: MediaRecord): MediaOwnerDTO {
+export function toOwnerDTO(
+  m: MediaRecord,
+  uploader?: UserRecord | null,
+): MediaOwnerDTO {
   return {
-    ...toPublicDTO(m),
+    ...toPublicDTO(m, uploader),
     userId: m.user_id,
     storedFilename: m.stored_filename,
   };

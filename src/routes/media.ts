@@ -130,6 +130,16 @@ function takeString(body: unknown, key: string, max: number): string {
   return trimmed;
 }
 
+/** Coerce a body field into a boolean (accepts bool, "true"/"false", 0/1). */
+function takeBool(body: unknown, key: string): boolean {
+  const v = (body as Record<string, unknown>)[key];
+  if (v === undefined || v === null) return false;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0;
+  if (typeof v === "string") return v.toLowerCase() === "true" || v === "1";
+  return false;
+}
+
 /** Build a safe stored filename: <id>.<ext> — never trust the client's name. */
 function safeStoredFilename(id: string, originalName: string, mime: string): string {
   const extFromName = originalName.includes(".")
@@ -164,6 +174,9 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
     const { file, bytes, mime } = await takeFile(body);
     const title = takeString(body, "title", 200);
     const description = takeString(body, "description", 2000);
+    const showSize = takeBool(body, "showSize");
+    const showTimestamp = takeBool(body, "showTimestamp");
+    const showUploader = takeBool(body, "showUploader");
 
     const id = newMediaId();
     const storedFilename = safeStoredFilename(id, file.name, mime);
@@ -189,17 +202,21 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
       isVideo,
       title: title || "Untitled",
       description,
+      showSize,
+      showTimestamp,
+      showUploader,
       createdAt: Date.now(),
     });
 
     set.status = 201;
-    return { media: toOwnerDTO(created) };
+    return { media: toOwnerDTO(created, queries.findUserById(user.id)) };
   })
   // List own uploads (auth required)
   .get("/", async ({ request }) => {
     const user = await requireUser(request.headers.get("cookie"));
     const rows = queries.listMediaByUser(user.id);
-    return { media: rows.map(toOwnerDTO) };
+    const owner = queries.findUserById(user.id);
+    return { media: rows.map((r) => toOwnerDTO(r, owner)) };
   })
   // Public metadata for a media item — used by Next.js generateMetadata.
   .get("/:id", async ({ params, set }) => {
@@ -208,9 +225,12 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
       set.status = 404;
       return { error: "Not found" };
     }
-    return { media: toPublicDTO(row) };
+    // Only look up the uploader if the media opted into showing it.
+    const uploader =
+      row.show_uploader === 1 ? queries.findUserById(row.user_id) : null;
+    return { media: toPublicDTO(row, uploader) };
   })
-  // Edit title/description (owner only)
+  // Edit title/description/toggles (owner only)
   .patch("/:id", async ({ params, body, request, set }) => {
     const user = await requireUser(request.headers.get("cookie"));
     const row = queries.findMediaById(params.id as string);
@@ -224,16 +244,19 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
     }
     const title = takeString(body, "title", 200);
     const description = takeString(body, "description", 2000);
-    const updated = queries.updateMediaMeta(
-      row.id,
-      title || row.title,
+    const updated = queries.updateMediaMeta(row.id, {
+      // title may be edited to empty -> keep previous title rather than blank.
+      title: title || row.title,
       description,
-    );
+      showSize: takeBool(body, "showSize"),
+      showTimestamp: takeBool(body, "showTimestamp"),
+      showUploader: takeBool(body, "showUploader"),
+    });
     if (!updated) {
       set.status = 404;
       return { error: "Not found" };
     }
-    return { media: toOwnerDTO(updated) };
+    return { media: toOwnerDTO(updated, queries.findUserById(user.id)) };
   })
   // Delete (owner only) — removes file + row
   .delete("/:id", async ({ params, request, set }) => {
