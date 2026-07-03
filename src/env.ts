@@ -23,6 +23,16 @@ export const PUBLIC_BASE_URL = (
   process.env.PUBLIC_BASE_URL ?? "http://localhost:3001"
 ).replace(/\/+$/, "");
 
+/**
+ * Absolute (scheme + host) base URL of the FRONTEND, used to build the
+ * shareable /v/{id}?v={n} embed links returned by the API (so ShareX can copy
+ * the embed URL to the clipboard). Defaults to the Next.js dev port.
+ * In production this is your Vercel URL, e.g. https://your-app.vercel.app
+ */
+export const PUBLIC_SITE_URL = (
+  process.env.PUBLIC_SITE_URL ?? "http://localhost:3000"
+).replace(/\/+$/, "");
+
 export const env = {
   PORT: Number(process.env.PORT ?? 3001),
   /** Shared secret for signing JWTs. MUST be set; throw loudly if missing. */
@@ -34,6 +44,7 @@ export const env = {
   /** SQLite database file path. */
   DATABASE_PATH: process.env.DATABASE_PATH ?? "./data/app.sqlite",
   PUBLIC_BASE_URL,
+  PUBLIC_SITE_URL,
 } as const;
 
 export type Env = typeof env;

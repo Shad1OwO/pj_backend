@@ -17,6 +17,7 @@ export interface UserRecord {
   email: string;
   password_hash: string;
   display_name: string; // user-chosen public name; '' means none set
+  api_token_hash: string | null; // SHA-256 hash of the ShareX API token (nullable)
   created_at: number;
 }
 
@@ -59,6 +60,7 @@ db.exec(`
     email         TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     display_name  TEXT NOT NULL DEFAULT '',
+    api_token_hash TEXT,
     created_at    INTEGER NOT NULL
   );
 
@@ -99,6 +101,9 @@ function columnExists(table: "users" | "media", column: string): boolean {
 
 if (!columnExists("users", "display_name")) {
   db.exec(`ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';`);
+}
+if (!columnExists("users", "api_token_hash")) {
+  db.exec(`ALTER TABLE users ADD COLUMN api_token_hash TEXT;`);
 }
 for (const [table, column] of [
   ["media", "show_size"],
@@ -239,6 +244,33 @@ export const queries = {
       $id: id,
       $display_name: displayName,
     }) ?? null;
+  },
+
+  /** Set (or replace) the ShareX API token hash for a user. */
+  setApiTokenHash(id: string, tokenHash: string): UserRecord | null {
+    return db
+      .prepare<UserRecord, { $id: string; $token_hash: string }>(
+        `UPDATE users SET api_token_hash = $token_hash WHERE id = $id RETURNING *`,
+      )
+      .get({ $id: id, $token_hash: tokenHash }) ?? null;
+  },
+
+  /** Revoke the ShareX API token for a user. */
+  clearApiTokenHash(id: string): void {
+    db.prepare(`UPDATE users SET api_token_hash = NULL WHERE id = $id`).run({
+      $id: id,
+    });
+  },
+
+  /** Look up a user by their API token hash (for Bearer auth). */
+  findUserByTokenHash(tokenHash: string): UserRecord | null {
+    return (
+      (db
+        .prepare<UserRecord, { $token_hash: string }>(
+          `SELECT * FROM users WHERE api_token_hash = $token_hash LIMIT 1`,
+        )
+        .get({ $token_hash: tokenHash }) as UserRecord | null) ?? null
+    );
   },
 
   createMedia(args: {

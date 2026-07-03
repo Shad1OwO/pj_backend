@@ -5,7 +5,6 @@
  */
 import { env } from "../env";
 import type { MediaRecord, UserRecord } from "../db";
-
 export interface MediaPublicDTO {
   id: string;
   title: string;
@@ -27,6 +26,11 @@ export interface MediaPublicDTO {
   uploaderName: string | null;
   /** Absolute URL to the raw file — used as og:image / og:video src. */
   fileUrl: string;
+  /**
+   * Shareable embed URL (frontend /v/{id}?v={n}) to paste in Discord. Returned
+   * by the API so non-browser clients (ShareX) can copy it to the clipboard.
+   */
+  shareUrl: string;
   /** Bumped on every edit so the share URL forces Discord to re-scrape. */
   scrapeVersion: number;
   createdAt: number;
@@ -73,6 +77,7 @@ export function toPublicDTO(
     // Only expose the uploader label when the flag is on.
     uploaderName: m.show_uploader === 1 ? uploaderLabel(uploader ?? null) : null,
     fileUrl: fileUrlFor(m.stored_filename),
+    shareUrl: shareUrlFor(m.id, m.scrape_version),
     scrapeVersion: m.scrape_version,
     createdAt: m.created_at,
     updatedAt: m.updated_at,
@@ -92,4 +97,9 @@ export function toOwnerDTO(
 
 export function fileUrlFor(storedFilename: string): string {
   return `${env.PUBLIC_BASE_URL}/u/${storedFilename}`;
+}
+
+/** Build the shareable embed URL (frontend host + /v/{id}?v={n}). */
+export function shareUrlFor(id: string, scrapeVersion: number): string {
+  return `${env.PUBLIC_SITE_URL}/v/${id}?v=${scrapeVersion}`;
 }

@@ -7,10 +7,35 @@
  * and return 401 when authentication is missing.
  */
 import { queries } from "../db";
+import type { UserRecord } from "../db";
 import { signJwt, verifyJwt } from "./jwt";
 
 export const AUTH_COOKIE = "auth_token";
 const SEVEN_DAYS = 60 * 60 * 24 * 7;
+
+/** SHA-256 of a string, returned as lowercase hex. Uses the global WebCrypto. */
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(input),
+  );
+  const bytes = new Uint8Array(digest);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Resolve a user from an `Authorization: Bearer <token>` header, if present.
+ * Returns null when the header is absent/malformed or the token is unknown.
+ */
+async function resolveUserFromBearer(
+  authHeader: string | null | undefined,
+): Promise<UserRecord | null> {
+  if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  return queries.findUserByTokenHash(tokenHash);
+}
 
 export type AuthUser = {
   id: string;
@@ -53,13 +78,22 @@ export async function clearAuthCookie(set: CookieSetter): Promise<void> {
 }
 
 /**
- * Extract the JWT from the Cookie header, verify it, and return the user.
- * Returns null if there's no cookie, the token is invalid/expired, or the
- * user no longer exists.
+ * Resolve the current user from request headers. Supports TWO auth methods:
+ *   1. `Authorization: Bearer <token>` — used by ShareX (desktop app, no cookie)
+ *   2. `Cookie: auth_token=<jwt>` — used by the browser frontend
+ * Bearer is checked first. Returns null if neither resolves to a user.
  */
 export async function resolveUser(
   cookieHeader: string | null | undefined,
+  authHeader?: string | null | undefined,
 ): Promise<AuthUser | null> {
+  // 1. Bearer token (ShareX)
+  const bearerUser = await resolveUserFromBearer(authHeader ?? null);
+  if (bearerUser) {
+    return { id: bearerUser.id, email: bearerUser.email };
+  }
+
+  // 2. Session cookie (browser)
   if (!cookieHeader) return null;
   const match = cookieHeader
     .split(";")
@@ -74,11 +108,12 @@ export async function resolveUser(
   return { id: user.id, email: user.email };
 }
 
-/** Throws UnauthorizedError (-> 401) if no valid session. */
+/** Throws UnauthorizedError (-> 401) if no valid session or token. */
 export async function requireUser(
   cookieHeader: string | null | undefined,
+  authHeader?: string | null | undefined,
 ): Promise<AuthUser> {
-  const user = await resolveUser(cookieHeader);
+  const user = await resolveUser(cookieHeader, authHeader);
   if (!user) {
     throw new UnauthorizedError();
   }

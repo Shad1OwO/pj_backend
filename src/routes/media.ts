@@ -14,6 +14,7 @@ import { queries } from "../db";
 import { newMediaId } from "../lib/id";
 import { requireUser } from "../lib/auth";
 import { toOwnerDTO, toPublicDTO } from "../lib/media";
+import { detectDimensions } from "../lib/dimensions";
 
 // --- Validation rules ------------------------------------------------------
 
@@ -170,7 +171,10 @@ function safeStoredFilename(id: string, originalName: string, mime: string): str
 export const mediaRoutes = new Elysia({ prefix: "/api/media" })
   // Upload (auth required)
   .post("/", async ({ body, request, set }) => {
-    const user = await requireUser(request.headers.get("cookie"));
+    const user = await requireUser(
+      request.headers.get("cookie"),
+      request.headers.get("authorization"),
+    );
     const { file, bytes, mime } = await takeFile(body);
     const title = takeString(body, "title", 200);
     const description = takeString(body, "description", 2000);
@@ -187,6 +191,9 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
     await writeFile(join(env.UPLOAD_DIR, storedFilename), bytes);
 
     const isVideo = ALLOWED[mime] === true;
+    // Best-effort dimension detection from magic bytes (images only). Returns
+    // null for video/unknown formats; the embed still renders without them.
+    const dims = isVideo ? null : detectDimensions(bytes, mime);
     const created = queries.createMedia({
       id,
       userId: user.id,
@@ -194,11 +201,8 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
       originalFilename: file.name || storedFilename,
       mimeType: mime,
       size: file.size,
-      // Dimensions are unknown server-side without an image lib; left null and
-      // the frontend view page can still display the media fine. Discord does
-      // not require width/height to render the embed.
-      width: null,
-      height: null,
+      width: dims ? dims.width : null,
+      height: dims ? dims.height : null,
       isVideo,
       title: title || "Untitled",
       description,
@@ -213,7 +217,10 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
   })
   // List own uploads (auth required)
   .get("/", async ({ request }) => {
-    const user = await requireUser(request.headers.get("cookie"));
+    const user = await requireUser(
+      request.headers.get("cookie"),
+      request.headers.get("authorization"),
+    );
     const rows = queries.listMediaByUser(user.id);
     const owner = queries.findUserById(user.id);
     return { media: rows.map((r) => toOwnerDTO(r, owner)) };
@@ -232,7 +239,10 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
   })
   // Edit title/description/toggles (owner only)
   .patch("/:id", async ({ params, body, request, set }) => {
-    const user = await requireUser(request.headers.get("cookie"));
+    const user = await requireUser(
+      request.headers.get("cookie"),
+      request.headers.get("authorization"),
+    );
     const row = queries.findMediaById(params.id as string);
     if (!row) {
       set.status = 404;
@@ -260,7 +270,10 @@ export const mediaRoutes = new Elysia({ prefix: "/api/media" })
   })
   // Delete (owner only) — removes file + row
   .delete("/:id", async ({ params, request, set }) => {
-    const user = await requireUser(request.headers.get("cookie"));
+    const user = await requireUser(
+      request.headers.get("cookie"),
+      request.headers.get("authorization"),
+    );
     const row = queries.findMediaById(params.id as string);
     if (!row) {
       set.status = 404;

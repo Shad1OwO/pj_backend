@@ -12,6 +12,7 @@ import {
   clearAuthCookie,
   resolveUser,
   setAuthCookie,
+  sha256Hex,
 } from "../lib/auth";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -129,6 +130,43 @@ export const authRoutes = new Elysia({ prefix: "/api/auth" })
         displayName: updated.display_name,
       },
     };
+  })
+  // --- ShareX API token management (cookie-auth: browser only) ---
+  // Generate (or regenerate) an API token. The raw token is returned ONCE; we
+  // store only its SHA-256 hash, so it can never be shown again.
+  .post("/token", async ({ request, set }) => {
+    const session = await resolveUser(request.headers.get("cookie"));
+    if (!session) {
+      set.status = 401;
+      return { error: "Unauthorized" };
+    }
+    // 32 random bytes -> base64url, prefixed for readability.
+    const raw = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+    const token = `ncz_${raw}`;
+    const hash = await sha256Hex(token);
+    queries.setApiTokenHash(session.id, hash);
+    set.status = 201;
+    return { token };
+  })
+  // Whether a token currently exists (never returns the value).
+  .get("/token", async ({ request, set }) => {
+    const session = await resolveUser(request.headers.get("cookie"));
+    if (!session) {
+      set.status = 401;
+      return { error: "Unauthorized" };
+    }
+    const user = queries.findUserById(session.id);
+    return { hasToken: !!user?.api_token_hash };
+  })
+  // Revoke the current token.
+  .delete("/token", async ({ request, set }) => {
+    const session = await resolveUser(request.headers.get("cookie"));
+    if (!session) {
+      set.status = 401;
+      return { error: "Unauthorized" };
+    }
+    queries.clearApiTokenHash(session.id);
+    return { ok: true };
   });
 
 // Ensure the cookie name is exported for any consumer that needs to clear it.
